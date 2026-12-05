@@ -35,7 +35,7 @@ def resolve_normalize_map_path(requested_path, out_path, input_path,
     root, _ = os.path.splitext(base_path)
     return f"{root}.name_map.csv"
 
-def disassemble(in_file, input_is_disassembled, disassembler):
+def disassemble(in_file, input_is_disassembled, disassembler, d8_dir=None):
     out_name = 'disasm.tmp'
     view8_dir = os.path.dirname(os.path.abspath(__file__))
     
@@ -43,7 +43,7 @@ def disassemble(in_file, input_is_disassembled, disassembler):
         out_name = in_file
     else:
         # Disassemble the file
-        parse_v8cache_file(in_file, out_name, view8_dir, disassembler)
+        parse_v8cache_file(in_file, out_name, view8_dir, disassembler, d8_dir=d8_dir)
     
     return parse_disassembled_file(out_name)
 
@@ -84,6 +84,8 @@ def main():
     parser.add_argument('--inp', '-i', help="The input file name.", default=None, required=True)
     parser.add_argument('--out', '-o', help="The output file name.", default=None)
     parser.add_argument('--path', '-p', help="Path to disassembler binary. Required if the input is in the raw format.", default=None)
+    parser.add_argument('--d8', help="Path to d8 binary for disassembling raw .jsc files.", default=None)
+    parser.add_argument('--d8-dir', '--d8_dir', dest='d8_dir', help="Directory containing d8 binaries.", default=None)
     parser.add_argument('--export_format', '-e', nargs='+', choices=['v8_opcode', 'translated', 'decompiled', 'serialized'], 
                         help="Specify the export format(s). Options are 'v8_opcode', 'translated', 'decompiled', and 'serialized'. Multiple options can be combined.", 
                         default=['decompiled'])
@@ -129,7 +131,17 @@ def main():
     parser.add_argument('--func', help="A function to be displayed.", default=None, required=False)
     parser.add_argument('--show_all', help="Should show lines marked as hidden (in function display mode)", default=False, required=False, action='store_true')
     parser.add_argument('--verbosity', '-v', help="Verbosity level (0-3)", default=0, type=int, required=False)
+    parser.add_argument('--detect-version', '--detect_version', '-V', dest='detect_version', action='store_true',
+                        help="Detect V8, Node.js, and Electron version from input JSC file and exit.")
     args = parser.parse_args()
+
+    if not os.path.isfile(args.inp):
+        raise FileNotFoundError(f"The input file {args.inp} does not exist.")
+
+    if args.detect_version:
+        import sys
+        from Parser.header import detect_and_print_version
+        sys.exit(0 if detect_and_print_version(args.inp) else 1)
 
     if args.normalize_map is not None and not args.normalize:
         parser.error("--normalize-map requires --normalize")
@@ -182,7 +194,7 @@ def main():
         disassembled = False
         if args.input_format == 'disassembled':
             disassembled = True
-        all_func = disassemble(args.inp, disassembled, args.path)
+        all_func = disassemble(args.inp, disassembled, args.d8 or args.path, d8_dir=args.d8_dir)
         if args.normalize:
             # Normalize before decompilation so every downstream artifact
             # (decompiled code, scope propagation, tree splitting) uses the
