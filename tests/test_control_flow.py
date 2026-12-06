@@ -92,6 +92,57 @@ class TestControlFlowFixes(unittest.TestCase):
         self.assertNotIn("continue", out)
         self.assertIn("if (a0)", out)
 
+    def test_nested_if_else_does_not_cross_enclosing_else(self):
+        """An inner if/else sharing the outer if/else join target must close before outer else."""
+        code = [
+            (0, "0b 03", "Ldar a0"),
+            (2, "9d 14", "JumpIfToBooleanFalse [20] (0x116 @ 22)"),
+            (4, "0b 04", "Ldar a1"),
+            (6, "9d 08", "JumpIfToBooleanFalse [8] (0x10e @ 14)"),
+            (8, "0d 01", "LdaSmi [1]"),
+            (10, "ce", "Star0"),
+            (11, "8b 11", "Jump [17] (0x11c @ 28)"),
+            (14, "0d 02", "LdaSmi [2]"),
+            (16, "ce", "Star0"),
+            (17, "8b 0b", "Jump [11] (0x11c @ 28)"),
+            (22, "0d 03", "LdaSmi [3]"),
+            (24, "ce", "Star0"),
+            (28, "0b f9", "Ldar r0"),
+            (30, "b3", "Return"),
+        ]
+        out = _decompile_lines(code)
+        # Never emit two sibling `else` blocks back-to-back without closing the outer `if`
+        self.assertNotIn("\t\t}\n\t\telse\n\t\t{\n\t\t\tr0 = 2\n\t\t}\n\t\telse", out)
+        self.assertEqual(out.count("else"), 2)
+
+    def test_int_switch_never_emits_duplicate_default(self):
+        """SwitchOnSmiNoFeedback already emits default: at entry; never emit a second one."""
+        code = [
+            (0, "0b 03", "Ldar a0"),
+            (2, "a1 00 02 00", "SwitchOnSmiNoFeedback [0], [2], [0] {0: @10, 1: @16}"),
+            (6, "8b 12", "Jump [18] (0x118 @ 24)"),
+            (10, "0d 01", "LdaSmi [1]"),
+            (12, "ce", "Star0"),
+            (13, "8b 11", "Jump [17] (0x11e @ 30)"),
+            (16, "0d 02", "LdaSmi [2]"),
+            (18, "ce", "Star0"),
+            (19, "8b 0b", "Jump [11] (0x11e @ 30)"),
+            (24, "0d 03", "LdaSmi [3]"),
+            (26, "ce", "Star0"),
+            (30, "0b f9", "Ldar r0"),
+            (32, "b3", "Return"),
+        ]
+        sfi = SharedFunctionInfo()
+        sfi.name = "test_fn"
+        sfi.argument_count = 2
+        sfi.register_count = 16
+        sfi.code = [CodeLine(opcode=op, line=off, inst=inst) for off, op, inst in code]
+        sfi.const_pool = []
+        sfi.exception_table = {}
+        sfi.translate_bytecode()
+        translated = "\n".join(line.translated for line in sfi.code if line.translated)
+        self.assertEqual(translated.count("default:"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,21 @@ class JumpBlocks:
         ]
         if crossing_catches:
             end = min(crossing_catches)
+
+        # Similarly, never close past an enclosing `}\nelse\n{` boundary that
+        # was already emitted at an offset strictly inside (start, end].
+        try:
+            s_idx = self.code_offset.index(start)
+            e_idx = self.code_offset.index(end)
+        except ValueError:
+            s_idx = e_idx = -1
+        if 0 <= s_idx < e_idx:
+            for k in range(s_idx + 1, e_idx + 1):
+                off = self.code_offset[k]
+                if "\n}\nelse\n{" in (self.code[off].translated or ""):
+                    end = off
+                    break
+
         text = self.code[end].translated
         opens_block = (
             text.startswith(("{", "\n{", "while ", "try\n", "if (", "switch "))
@@ -100,6 +115,8 @@ class JumpBlocks:
         )
         if "\n}\ncatch" in text:
             self.code[end].translated = text.replace("\n}\ncatch", "\n}\n}\ncatch", 1)
+        elif "\n}\nelse\n{" in text:
+            self.code[end].translated = text.replace("\n}\nelse\n{", "\n}\n}\nelse\n{", 1)
         elif opens_block:
             self.code[end].translated = "\n}\n" + text
         else:
@@ -307,24 +324,13 @@ class JumpBlocks:
             self.code[swt.last_case_start].translated = self.code[swt.last_case_start].translated.replace("\n{\n", "\n{}\n") + "\n}\n"
             return True
 
-        # Handle switch with no default case
-        if len(switch_end) == 1:
-            end = self.close_section(swt.last_case_start, switch_end[0])
-            self.close_section(swt.last_case_start, end)
-            return True
-
-        # Handle switch with default case
-        if len(switch_end) == 2:
-            self.code[switch_end[0]].translated += '\n}\ndefault:\n{\n'
-            end = self.close_section(switch_end[0], switch_end[1])
-            self.close_section(switch_end[0], end)
-            self.handle_break(switch_end[0], self.get_relative_offset(end, -1))
-            return True
-
-        self.code[switch_end[-2]].translated += '\n}\ndefault:\n{\n'
-        end = self.close_section(switch_end[-2], switch_end[-1])
-        self.close_section(switch_end[-2], end)
-        self.handle_break(switch_end[-2], end)
+        # `add_switch_on` already emitted the fallthrough `default:` clause at
+        # the top of `switch (ACCU)`, so never emit a second `default:` here.
+        # Close the last case and the switch at the earliest exit target after
+        # `swt.last_case_start`.
+        end = self.close_section(swt.last_case_start, switch_end[0])
+        self.close_section(swt.last_case_start, end)
+        return True
 
     def handle_int_switch(self, jmp):
         if jmp.type == "IntSwitch":
@@ -428,6 +434,7 @@ class JumpBlocks:
         prev_case_start = None
 
         # Iterate over cases to build the switch-case structure
+        last_case_header = None
         for idx, case in enumerate(cases):
             # Differentiate between default case and regular cases
             if case == default_case:
@@ -448,6 +455,15 @@ class JumpBlocks:
                 # Since we shifted jumps one step back will shift case start back one step
                 switch_end |= self.handle_break(self.get_relative_offset(prev_case_start, 1), case.end)
 
+            # Defer emitting the very last case header so we know whether it
+            # closes immediately (empty default/last case) and can place it
+            # before any enclosing switch's `}\ncase ` / `}\ndefault:` at the
+            # same offset.
+            if idx == len(cases) - 1:
+                last_case_header = case_line
+                prev_case_start = case.end
+                break
+
             # Close the current case block and prepare for the next
             self.code[case.end].translated += (case_line + "{\n")
             prev_case_start = case.end
@@ -455,9 +471,23 @@ class JumpBlocks:
 
         # Close the switch block at the end
         if not switch_end or max(switch_end) == default_case.end:
-            self.code[cases[-1].end].translated = self.code[cases[-1].end].translated.replace("\n{\n", "\n{}\n") + "\n}\n"
+            closing_fragment = (last_case_header or "") + "{}\n}\n"
+            existing = self.code[cases[-1].end].translated
+            # If an enclosing switch/if/try already emitted a sibling header at
+            # this exact offset, close this inner switch *before* it.
+            placed = False
+            for marker in ("\n}\ncase ", "\n}\ndefault:", "\n}\nelse\n{", "\n}\ncatch", "\n}\n"):
+                if marker in existing:
+                    self.code[cases[-1].end].translated = existing.replace(
+                        marker, closing_fragment + marker, 1
+                    )
+                    placed = True
+                    break
+            if not placed:
+                self.code[cases[-1].end].translated = existing + closing_fragment
             return True
 
+        self.code[cases[-1].end].translated += (last_case_header or "") + "{\n"
         end = self.close_section(cases[-1].start, max(switch_end))
         self.close_section(cases[-1].start, end)
         self.handle_break(cases[-1].start, self.get_relative_offset(end, -1))
