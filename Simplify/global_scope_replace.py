@@ -65,8 +65,10 @@ def _replace_global_scope2_func(all_functions, verbosity) -> int:
     scope_assignments = {}
     scope_counts = defaultdict(int)
     
-    # Regex pattern to match Scope[num][num] = value
-    pattern = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (\S+)$')
+    # Regex pattern to match ANY Scope[num][num] = <expr> assignment (including
+    # expressions with spaces like `(Scope[40][15] + 1)` so mutable closure vars
+    # are never misclassified as single-assignment constants).
+    pattern = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (.+)$')
     value_pattern = re.compile(r'([\w#$]+|\"[\w#$]+\")$')
     exclusion_pattern = re.compile(r'(ACCU|r\d+|a\d+)$')
 
