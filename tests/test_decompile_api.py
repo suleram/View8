@@ -73,6 +73,35 @@ class TestParserAndLibraryAPI(unittest.TestCase):
         self.assertEqual(p.clean_pool_value("<Odd Oddball: true>"), "true")
         self.assertEqual(p.clean_pool_value("<Odd Oddball: false>"), "false")
         self.assertEqual(p.clean_pool_value("<Odd Oddball: null>"), "null")
+        self.assertEqual(p.clean_pool_value("<BigInt ...6346243789798364141>"), "6346243789798364141n")
+        self.assertEqual(p.clean_pool_value("<String[27132]: u#hello"), '"hello"')
+
+    def test_multi_sfi_flat_start_blocks_and_address_prefixed_names(self):
+        flat_dump = """
+Start SharedFunctionInfo
+0x1001: [SharedFunctionInfo] in OldSpace
+ - name: 0x2001 <String[5]: #first>
+Parameter count 1
+Register count 0
+Constant pool (size = 0)
+Handler Table (size = 0)
+@    0 : 0e                   LdaUndefined
+@    1 : b3                   Return
+End SharedFunctionInfo
+Start SharedFunctionInfo
+0x1002: [SharedFunctionInfo] in OldSpace
+ - inferred name: 0x2002 <String[6]: #second>
+Parameter count 1
+Register count 0
+Constant pool (size = 0)
+Handler Table (size = 0)
+@    0 : 0e                   LdaUndefined
+@    1 : b3                   Return
+End SharedFunctionInfo
+"""
+        funcs = p.parse_text(flat_dump)
+        self.assertIn("func_first_0x1001", funcs)
+        self.assertIn("func_second_0x1002", funcs)
 
     def test_clean_decompiled_code_preserves_live_accu_and_numbers(self):
         sfi = SharedFunctionInfo()

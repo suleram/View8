@@ -16,9 +16,25 @@ def clean_pool_value(raw_str: str) -> str:
     raw_str = raw_str.strip()
     if not raw_str:
         return raw_str
-    m = re.match(r"^<String\[\d+\]:\s*#(.*)>$", raw_str, re.DOTALL)
+    m = re.match(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$", raw_str)
+    if m:
+        return f"{m.group(1)}{m.group(2)}n"
+    m = re.match(r"^<String\[\d+\]:\s*[uc]?#(.*)>$", raw_str, re.DOTALL)
     if m:
         return json.dumps(m.group(1))
+    m = re.match(r'^<String\[\d+\]:\s*[uc]?"(.*)"\s*>$', raw_str, re.DOTALL)
+    if m:
+        inner = m.group(1)
+        try:
+            return json.dumps(json.loads(f'"{inner}"'))
+        except ValueError:
+            return json.dumps(inner)
+    m = re.match(r'^<String\[\d+\]:\s*[uc]?[#"]?(.*)', raw_str, re.DOTALL)
+    if m:
+        inner = m.group(1)
+        if inner.endswith(">"):
+            inner = inner[:-1]
+        return json.dumps(inner)
     if "undefined_value" in raw_str or "<Oddball: undefined>" in raw_str or "<Odd Oddball: undefined>" in raw_str:
         return "undefined"
     if "true_value" in raw_str or "<Oddball: true>" in raw_str or "<Odd Oddball: true>" in raw_str:
@@ -188,6 +204,10 @@ def parse_const_line(lines, func_name: str):
 
     if not address:
         return var_idx, clean_pool_value(value)
+    if value.startswith("<BigInt"):
+        bm = re.match(r"^<BigInt\s+(-?)(?:\.\.\.)?(\d+)>$", value)
+        if bm:
+            return var_idx, f"{bm.group(1)}{bm.group(2)}n"
     if value.startswith("<String"):
         return var_idx, clean_pool_value(value)
     if value.startswith("<SharedFunctionInfo"):
@@ -339,10 +359,15 @@ def parse_shared_function_info(lines, name: str = "", declarer=None) -> str:
             sfi.exception_table = parse_handler_table(line, lines)
         elif "@    0 : " in line or re.match(r"^[^@]*@\s*0\s*:\s*", line):
             sfi.code = parse_bytecode(line, lines)
-        elif "- name:" in line:
-            nm = re.search(r"- name:\s*<String\[\d+\]:\s*#([^>]*)>", line)
+        elif "- name:" in line or "- inferred name:" in line:
+            nm = re.search(
+                r"-\s*(?:inferred\s+)?name:\s*(?:0x[0-9a-fA-F]+\s+)?<String\[\d+\]:\s*[uc]?#([^>]*)>",
+                line,
+            )
             if nm and nm.group(1).strip():
-                real_name = nm.group(1).strip()
+                candidate = nm.group(1).strip()
+                if "- name:" in line or not real_name or real_name == "start":
+                    real_name = candidate
         elif "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
             address = parse_address(line)
             # Check for embedded SFI name in bracket line
@@ -387,8 +412,7 @@ def parse_file(file: str = "test.txt") -> Dict[str, SharedFunctionInfo]:
         if line.startswith("Start SharedFunctionInfo"):
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
-            break
-        if "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
+        elif "[SharedFunctionInfo]" in line or "[BytecodeArray]" in line:
             set_repeat_line_flag(True)
             parse_shared_function_info(lines, "start")
 
