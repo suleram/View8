@@ -152,6 +152,7 @@ class TranslateBytecode:
 
         for line in code:
             self.offset = line.line_num
+            self.v8_opcode = line.v8_opcode
             self.operator, *self.args = line.v8_instruction.split(' ', 1)
             self.operator = self.operator.split('.')[0]
             self.args = self.args[0].split(", ") if self.args else []
