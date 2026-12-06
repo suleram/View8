@@ -70,7 +70,7 @@ def _replace_global_scope2_func(all_functions, verbosity) -> int:
     # are never misclassified as single-assignment constants).
     pattern = re.compile(r'Scope\[(\d+)\]\[(\d+)\] = (.+)$')
     value_pattern = re.compile(r'([\w#$]+|\"[\w#$]+\")$')
-    exclusion_pattern = re.compile(r'(ACCU|r\d+|a\d+)$')
+    exclusion_pattern = re.compile(r'(ACCU|r\d+|a\d+|this|arguments)$')
 
     # First pass: Find all unique Scope assignments
     for func in all_functions.values():
