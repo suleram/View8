@@ -11,6 +11,32 @@ def expand_reg_list(reg_rang):
     return ['r' + str(i) for i in range(int(start), int(end) + 1, 1)]
 
 
+def expand_reg_list_spread(reg_rang):
+    regs = expand_reg_list(reg_rang)
+    if len(regs) == 1:
+        return f"...{regs[0]}"
+    return f"{', '.join(regs[:-1])}, ...{regs[-1]}"
+
+
+# https://github.com/v8/v8/blob/main/src/regexp/regexp-flags.h
+def parse_regex_flags(flags_arg) -> str:
+    try:
+        flags_num = int(str(flags_arg).lstrip("#"))
+    except ValueError:
+        return ""
+    mapping = (
+        (0b00000001, "g"),
+        (0b00000010, "i"),
+        (0b00000100, "m"),
+        (0b00001000, "s"),
+        (0b00010000, "u"),
+        (0b00100000, "y"),
+        (0b01000000, "d"),
+        (0b10000000, "v"),
+    )
+    return "".join(ch for bit, ch in mapping if flags_num & bit)
+
+
 def get_typeof_value(typeof_num):
     typeof_dict = {
         "#0": "number",
@@ -70,7 +96,7 @@ def add_switch_on(obj):
     # sort by jump to
     sorted_dic = sorted(dic.items(), key=lambda x: x[1])
     prev_case_start = obj.offset
-    case_line = "switch (ACCU)\ndefault:\n"
+    case_line = "switch (ACCU)\n{\ndefault:\n"
     last_case = sorted_dic[-1][1]
 
     for key, case_start in sorted_dic:
@@ -113,6 +139,44 @@ def unsupported_operator(obj):
     return f"// Unsupported V8 operator: {obj.operator}{args}"
 
 
+def _construct_args(obj):
+    """Expand Construct register list, handling V8's 0-arg `r0-r0` encoding.
+
+    V8's bytecode printer formats a 0-length register range in `Construct` as
+    `r0-r0` even though the encoded register-count operand is 0. Inspecting the
+    raw opcode bytes distinguishes 0-arg `new Foo()` from 1-arg `new Foo(r0)`.
+    """
+    reg_range = obj.args[1]
+    if reg_range == "r0-r0":
+        raw = getattr(obj, "v8_opcode", "") or ""
+        toks = raw.split()
+        # Standard: <op> <ctor:1> <first_arg:1> <arg_count:1> <slot:1>
+        if len(toks) >= 4 and toks[0] not in ("00", "01") and toks[3] == "00":
+            return ""
+        # Wide (0x00 prefix): 00 <op> <ctor:2> <first_arg:2> <arg_count:2> <slot:2>
+        if len(toks) >= 8 and toks[0] == "00" and toks[6:8] == ["00", "00"]:
+            return ""
+        # ExtraWide (0x01 prefix): 01 <op> <ctor:4> <first_arg:4> <arg_count:4> <slot:4>
+        if len(toks) >= 14 and toks[0] == "01" and toks[10:14] == ["00", "00", "00", "00"]:
+            return ""
+    return ", ".join(expand_reg_list(reg_range))
+
+
+def _for_in_prepare(obj):
+    regs = expand_reg_list(obj.args[0])
+    if len(regs) == 3:
+        return f"[{regs[0]}, {regs[1]}, {regs[2]}] = _forInPrepare(ACCU)"
+    return ""
+
+
+def _for_in_next(obj):
+    if len(obj.args) >= 3:
+        cache_regs = expand_reg_list(obj.args[2])
+        if cache_regs:
+            return f"ACCU = {cache_regs[0]}[{obj.args[1]}]"
+    return f"ACCU = {obj.args[0]}[{obj.args[1]}]"
+
+
 operands = {
     #################
     # call operands #
@@ -122,17 +186,17 @@ operands = {
     "CallProperty0": lambda obj: f"ACCU = {obj.args[0]}()",
     "CallProperty1": lambda obj: f"ACCU = {obj.args[0]}({obj.args[2]})",
     "CallProperty2": lambda obj: f"ACCU = {obj.args[0]}({obj.args[2]}, {obj.args[3]})",
-    "CallAnyReceiver": lambda obj: f"ACCU = {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
+    "CallAnyReceiver": lambda obj: f"ACCU = {obj.args[0]}.call({', '.join(expand_reg_list(obj.args[1]))})",
     "CallUndefinedReceiver": lambda obj: f"ACCU = {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
     "CallUndefinedReceiver0": lambda obj: f"ACCU = {obj.args[0]}()",
     "CallUndefinedReceiver1": lambda obj: f"ACCU = {obj.args[0]}({obj.args[1]})",
     "CallUndefinedReceiver2": lambda obj: f"ACCU = {obj.args[0]}({obj.args[1]}, {obj.args[2]})",
-    "CallWithSpread": lambda obj: f"ACCU = {obj.args[0]}(...{', '.join(expand_reg_list(obj.args[1]))})",
+    "CallWithSpread": lambda obj: f"ACCU = {obj.args[0]}.call({expand_reg_list_spread(obj.args[1])})",
     "CallRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "CallJSRuntime": lambda obj: f"ACCU = {obj.args[0][1:-1]}({', '.join(expand_reg_list(obj.args[1]))})",
     "InvokeIntrinsic": lambda obj: invoke_intrinsic(obj.args),
-    "Construct": lambda obj: f"ACCU = {obj.args[0]}({', '.join(expand_reg_list(obj.args[1]))})",
-    "ConstructWithSpread": lambda obj: f"ACCU = {obj.args[0]}(...{', '.join(expand_reg_list(obj.args[1]))}))",
+    "Construct": lambda obj: f"ACCU = new {obj.args[0]}({_construct_args(obj)})",
+    "ConstructWithSpread": lambda obj: f"ACCU = new {obj.args[0]}({expand_reg_list_spread(obj.args[1])})",
     "ConstructForwardAllArgs": lambda obj: f"ACCU = ConstructForwardAllArgs({obj.args[0]}, ACCU)",
     "FindNonDefaultConstructorOrConstruct": find_non_default_constructor_or_construct,
 
@@ -142,14 +206,14 @@ operands = {
 
     "CreateEmptyArrayLiteral": lambda obj: f"ACCU = []",
     "CreateEmptyObjectLiteral": lambda obj: f"ACCU = {'{}'}",
-    "CreateArrayLiteral": lambda obj: f"ACCU = new ConstPool{obj.args[0]}",
-    "CreateObjectLiteral": lambda obj: f"ACCU = new ConstPool{obj.args[0]}",
-    "CreateRegExpLiteral": lambda obj: f"ACCU = \\ConstPool{obj.args[0]}\\",
+    "CreateArrayLiteral": lambda obj: f"ACCU = mutable ConstPool{obj.args[0]}",
+    "CreateObjectLiteral": lambda obj: f"ACCU = mutable ConstPool{obj.args[0]}",
+    "CreateRegExpLiteral": lambda obj: f"ACCU = /ConstPool{obj.args[0]}/{parse_regex_flags(obj.args[2]) if len(obj.args) > 2 else ''}",
     "CreateArrayFromIterable": lambda obj: f"ACCU = Array.from(ACCU)",
     "CreateClosure": lambda obj: f"ACCU = new func ConstPool{obj.args[0]}",
-    "CreateRestParameter": lambda obj: "ACCU = ...",
-    "CreateMappedArguments": lambda obj: "ACCU = Array.map(a0)",
-    "CreateUnmappedArguments": lambda obj: f"ACCU = unmapped(a0)",
+    "CreateRestParameter": lambda obj: "ACCU = [...arguments]",
+    "CreateMappedArguments": lambda obj: "ACCU = arguments",
+    "CreateUnmappedArguments": lambda obj: "ACCU = arguments",
 
     #################
     # Jump operands #
@@ -167,7 +231,7 @@ operands = {
     "JumpIfToBooleanTrue": lambda obj: add_jump_blocks(obj, "If") or "if (ACCU)",
     "JumpIfToBooleanFalse": lambda obj: add_jump_blocks(obj, "If") or "if (!ACCU)",
     "JumpIfJSReceiver": lambda obj: add_jump_blocks(obj, "IfJSReceiver") or "if (JumpIfJSReceiver(ACCU))",
-    "JumpIfForInDone": lambda obj: add_jump_blocks(obj, "If") or f"if ({get_register_name(obj.args[1])} == {get_register_name(obj.args[2])})",
+    "JumpIfForInDone": lambda obj: add_jump_blocks(obj, "If") or f"if ({get_register_name(obj.args[1])} >= {get_register_name(obj.args[2])})",
 
     "JumpConstant": lambda obj: add_jump_blocks(obj, "Jump") or "",
     "JumpLoopConstant": lambda obj: add_jump_blocks(obj, "JumpLoop") or "",
@@ -181,7 +245,7 @@ operands = {
     "JumpIfToBooleanTrueConstant": lambda obj: add_jump_blocks(obj, "If") or "if (ACCU)",
     "JumpIfToBooleanFalseConstant": lambda obj: add_jump_blocks(obj, "If") or "if (!ACCU)",
     "JumpIfJSReceiverConstant": lambda obj: add_jump_blocks(obj, "IfJSReceiver") or "if (!JumpIfJSReceiver(ACCU))",
-    "JumpIfForInDoneConstant": lambda obj: add_jump_blocks(obj, "If") or f"if ({get_register_name(obj.args[1])} == {get_register_name(obj.args[2])})",
+    "JumpIfForInDoneConstant": lambda obj: add_jump_blocks(obj, "If") or f"if ({get_register_name(obj.args[1])} >= {get_register_name(obj.args[2])})",
 
     #################
     # Load operands #
@@ -218,8 +282,8 @@ operands = {
     "LdaLookupContextSlot": lambda obj: f"ACCU = Scope[CURRENT-{obj.args[2][1:-1]}]{obj.args[1]}",
     "LdaConstant": lambda obj: f"ACCU = ConstPoolLiteral{obj.args[0]}",
     "LdaNamedProperty": lambda obj: f"ACCU = {obj.args[0]}[ConstPoolLiteral{obj.args[1]}]",
-    "LdaNamedPropertyFromSuper": lambda obj: f"ACCU = ACCU[ConstPoolLiteral{obj.args[1]}]",
-    "GetNamedPropertyFromSuper": lambda obj: f"ACCU = ACCU[ConstPoolLiteral{obj.args[1]}]",
+    "LdaNamedPropertyFromSuper": lambda obj: f"ACCU = _getSuperProp(ACCU, ConstPoolLiteral{obj.args[1]})",
+    "GetNamedPropertyFromSuper": lambda obj: f"ACCU = _getSuperProp(ACCU, ConstPoolLiteral{obj.args[1]})",
     "GetNamedProperty": lambda obj: f"ACCU = {obj.args[0]}[ConstPoolLiteral{obj.args[1]}]",
     "GetKeyedProperty": lambda obj: f"ACCU = {obj.args[0]}[ACCU]",
     "GetEnumeratedKeyedProperty": lambda obj: f"ACCU = {obj.args[0]}[ACCU]",
@@ -272,16 +336,16 @@ operands = {
     # Test operands #
     #################
 
-    "TestEqual": lambda obj: f"ACCU = {obj.args[0]} == ACCU",
-    "TestEqualStrict": lambda obj: f"ACCU = {obj.args[0]} === ACCU",
-    "TestGreaterThan": lambda obj: f"ACCU = {obj.args[0]} > ACCU",
-    "TestGreaterThanOrEqual": lambda obj: f"ACCU = {obj.args[0]} >= ACCU",
-    "TestLessThan": lambda obj: f"ACCU = {obj.args[0]} < ACCU",
-    "TestLessThanOrEqual": lambda obj: f"ACCU = {obj.args[0]} <= ACCU",
-    "TestIn": lambda obj: f"ACCU = {obj.args[0]} in ACCU",
-    "TestInstanceOf": lambda obj: f"ACCU = {obj.args[0]} instanceof ACCU",
-    "TestReferenceEqual": lambda obj: f"ACCU = {obj.args[0]} === ACCU",
-    "TestUndetectable": lambda obj: f"ACCU = undetectable === ACCU",
+    "TestEqual": lambda obj: f"ACCU = ({obj.args[0]} == ACCU)",
+    "TestEqualStrict": lambda obj: f"ACCU = ({obj.args[0]} === ACCU)",
+    "TestGreaterThan": lambda obj: f"ACCU = ({obj.args[0]} > ACCU)",
+    "TestGreaterThanOrEqual": lambda obj: f"ACCU = ({obj.args[0]} >= ACCU)",
+    "TestLessThan": lambda obj: f"ACCU = ({obj.args[0]} < ACCU)",
+    "TestLessThanOrEqual": lambda obj: f"ACCU = ({obj.args[0]} <= ACCU)",
+    "TestIn": lambda obj: f"ACCU = ({obj.args[0]} in ACCU)",
+    "TestInstanceOf": lambda obj: f"ACCU = ({obj.args[0]} instanceof ACCU)",
+    "TestReferenceEqual": lambda obj: f"ACCU = ({obj.args[0]} === ACCU)",
+    "TestUndetectable": lambda obj: f"ACCU = (ACCU == null)",
     "TestTypeOf": lambda obj: f"ACCU = (typeof ACCU === '{get_typeof_value(obj.args[0])}')",
     "TestNull": lambda obj: f"ACCU = (ACCU === null)",
     "TestUndefined": lambda obj: f"ACCU = (ACCU === undefined)",
@@ -293,11 +357,11 @@ operands = {
     "ToString": lambda obj: f"ACCU = String(ACCU)",
     "ToNumeric": lambda obj: f"ACCU = Number(ACCU)",
     "ToNumber": lambda obj: f"ACCU = Number(ACCU)",
-    "ToObject": lambda obj: f"ACCU = ToObject(ACCU)",
+    "ToObject": lambda obj: f"{obj.args[0]} = Object(ACCU)" if obj.args else "ACCU = Object(ACCU)",
     "ToBoolean": lambda obj: f"ACCU = Boolean(ACCU)",
     "ToName": lambda obj: f"ACCU = ToName(ACCU)",
-    "ToBooleanLogicalNot": lambda obj: f"ACCU = !Boolean(ACCU)",
-    "CloneObject": lambda obj: f"ACCU = CloneObject({obj.args[0]})",
+    "ToBooleanLogicalNot": lambda obj: f"ACCU = !(ACCU)",
+    "CloneObject": lambda obj: f"ACCU = {{ ...{obj.args[0]} }}",
 
     #######################
     # Arithmetic operands #
@@ -359,8 +423,8 @@ operands = {
     "TypeOf": lambda obj: f"ACCU = typeof ACCU",
     "GetIterator": lambda obj: f"ACCU = GetIterator({obj.args[0]})",
     "GetSuperConstructor": lambda obj: f"{obj.args[0]} = super",
-    "DeletePropertySloppy": lambda obj: f"delete ACCU[{obj.args[0]}]",
-    "DeletePropertyStrict": lambda obj: f"delete ACCU[{obj.args[0]}]",
+    "DeletePropertySloppy": lambda obj: f"delete {obj.args[0]}[ACCU]",
+    "DeletePropertyStrict": lambda obj: f"delete {obj.args[0]}[ACCU]",
 
     ###################
     # ignore operands #
@@ -389,11 +453,11 @@ operands = {
     ############
     # for loop #
     ############
-    "ForInEnumerate": lambda obj: f"{obj.args[0]} = Generator(ACCU)",
-    "ForInPrepare": lambda obj: f"",
-    "ForInContinue": lambda obj: f"ACCU = GeneratorContinue({obj.args[0]})",
-    "ForInNext": lambda obj: f"ACCU = {obj.args[0]}.next().value",
-    "ForInStep": lambda obj: f"ACCU = GeneratorStep({obj.args[0]})",
+    "ForInEnumerate": lambda obj: f"ACCU = _forInKeys({obj.args[0]})",
+    "ForInPrepare": _for_in_prepare,
+    "ForInContinue": lambda obj: f"ACCU = ({obj.args[0]} < {obj.args[1]})" if len(obj.args) >= 2 else "ACCU = true",
+    "ForInNext": _for_in_next,
+    "ForInStep": lambda obj: f"{obj.args[0]} = ({obj.args[0]} + 1)",
 
     "LdaLookupSlotInsideTypeof": lambda obj: f"ACCU = typeof ConstPool{obj.args[0]}",
     "LdaLookupContextSlotInsideTypeof": lambda obj: f"ACCU = typeof Scope[CURRENT-{obj.args[2][1:-1]}]{obj.args[1]}",

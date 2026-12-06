@@ -4,10 +4,11 @@ from Translate.translate_table import add_jump_blocks, get_typeof_value, operand
 
 
 class _DummyOp:
-    def __init__(self, operator, args=None, offset=0):
+    def __init__(self, operator, args=None, offset=0, v8_opcode=""):
         self.operator = operator
         self.args = args or []
         self.offset = offset
+        self.v8_opcode = v8_opcode
         self.jumps = []
 
     def add_jump_to_table(self, jump_type, start, end):
@@ -91,6 +92,50 @@ class TestTranslateTable(unittest.TestCase):
         self.assertEqual(get_typeof_value("#0"), "number")
         self.assertEqual(get_typeof_value("#1"), "string")
         self.assertEqual(get_typeof_value("#7"), "object")
+
+    def test_v8_13_for_in_construct_arguments_and_super(self):
+        # ForIn* + ToObject
+        self.assertEqual(operands["ToObject"](_DummyOp("ToObject", ["r4"])), "r4 = Object(ACCU)")
+        self.assertEqual(operands["ForInEnumerate"](_DummyOp("ForInEnumerate", ["r4"])), "ACCU = _forInKeys(r4)")
+        self.assertEqual(
+            operands["ForInPrepare"](_DummyOp("ForInPrepare", ["r5-r7", "[0]"])),
+            "[r5, r6, r7] = _forInPrepare(ACCU)",
+        )
+        self.assertEqual(
+            operands["ForInNext"](_DummyOp("ForInNext", ["r4", "r8", "r5-r6", "[0]"])),
+            "ACCU = r5[r8]",
+        )
+        self.assertEqual(operands["ForInStep"](_DummyOp("ForInStep", ["r8"])), "r8 = (r8 + 1)")
+        self.assertEqual(
+            operands["JumpIfForInDone"](_DummyOp("JumpIfForInDone", ["[12]", "r8", "r7 (0x10 @ 20)"], offset=8)),
+            "if (r8 >= r7)",
+        )
+
+        # 0-arg Construct (r0-r0 with arg_count byte 00) vs 1-arg Construct
+        self.assertEqual(
+            operands["Construct"](_DummyOp("Construct", ["r1", "r0-r0", "[0]"], v8_opcode="68 f8 f9 00 00")),
+            "ACCU = new r1()",
+        )
+        self.assertEqual(
+            operands["Construct"](_DummyOp("Construct", ["r1", "r0-r0", "[0]"], v8_opcode="68 f8 f9 01 00")),
+            "ACCU = new r1(r0)",
+        )
+
+        # arguments, CallAnyReceiver, GetNamedPropertyFromSuper, comparison parens
+        self.assertEqual(operands["CreateMappedArguments"](_DummyOp("CreateMappedArguments")), "ACCU = arguments")
+        self.assertEqual(operands["CreateUnmappedArguments"](_DummyOp("CreateUnmappedArguments")), "ACCU = arguments")
+        self.assertEqual(
+            operands["CallAnyReceiver"](_DummyOp("CallAnyReceiver", ["r1", "r2-r3", "[0]"])),
+            "ACCU = r1.call(r2, r3)",
+        )
+        self.assertEqual(
+            operands["GetNamedPropertyFromSuper"](_DummyOp("GetNamedPropertyFromSuper", ["r0", "[2]", "[0]"])),
+            "ACCU = _getSuperProp(ACCU, ConstPoolLiteral[2])",
+        )
+        self.assertEqual(
+            operands["TestGreaterThan"](_DummyOp("TestGreaterThan", ["a0", "[0]"])),
+            "ACCU = (a0 > ACCU)",
+        )
 
 
 if __name__ == "__main__":
