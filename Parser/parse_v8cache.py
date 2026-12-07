@@ -9,20 +9,16 @@ from Parser.sfi_file_parser import parse_file
 
 
 def get_version(view8_dir, file_name):
-    # Define the relative path to the binary
-    binary_path = os.path.join(view8_dir, 'Bin', 'VersionDetector.exe')
+    """Detect the V8 version of a .jsc code cache using the built-in pure-Python header parser."""
+    from Parser.header import detect_version
 
-    # Ensure the binary exists
-    if not os.path.isfile(binary_path):
-        raise FileNotFoundError(f"The binary '{binary_path}' does not exist.")
-
-    # Call the binary with the file name as argument
-    try:
-        result = subprocess.run([binary_path, '-f', file_name], capture_output=True, text=True, check=True)
-        # Return the output from the binary
-        return result.stdout.strip()
-    except subprocess.CalledProcessError:
-        raise RuntimeError(f"Failed to detect version for file {file_name}.")
+    info = detect_version(file_name)
+    if not info.v8_version or info.v8_version == "unknown":
+        raise RuntimeError(
+            f"Failed to detect V8 version for file {file_name} "
+            f"(version hash: {info.version_hash_hex})."
+        )
+    return info.v8_version
 
 
 def find_d8_binary(d8_path: Optional[str] = None, d8_dir: Optional[str] = None) -> Optional[str]:
