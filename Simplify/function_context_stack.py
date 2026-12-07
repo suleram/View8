@@ -4,6 +4,11 @@ class ContextStack:
         self.context_stack = {}
         self.function_name_context = {}
 
+    def reset(self):
+        self.last_context_id = 0
+        self.context_stack = {}
+        self.function_name_context = {}
+
     def add_new_context(self, current):
         self.last_context_id += 1
         self.context_stack[self.last_context_id] = current
@@ -26,11 +31,18 @@ class ContextStack:
             self.function_name_context[name] = 0
             return 0
 
-        if declarer in self.function_name_context:
+        # Check by address / suffix matching
+        name_clean = name.lower().removeprefix("0x")
+        for k, v in self.function_name_context.items():
+            if k and (k == name or k.endswith(name_clean) or name.endswith(k.lower().removeprefix("0x"))):
+                return v
+
+        if declarer and declarer in self.function_name_context:
             self.add_function_context(name, self.function_name_context.get(declarer))
             return self.function_name_context.get(declarer)
 
-        print("Error: function", name, "is not in context stack.")
+        # Non-fatal default to 0
+        self.function_name_context[name] = 0
         return 0
 
 

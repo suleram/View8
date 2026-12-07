@@ -49,17 +49,43 @@ def disassemble(in_file, input_is_disassembled, disassembler):
 
 
 def decompile(all_functions):
+    from Simplify.function_context_stack import function_context_stack
+    function_context_stack.reset()
     global_vars = GlobalVars()
     print(f"Decompiling {len(all_functions)} functions.")
     for name in list(all_functions)[::-1]:
         all_functions[name].decompile(global_vars)
 
-def propagate_global_scope(all_func, verbosity):
+
+def propagate_global_scope(all_func, verbosity=0):
     if replace_global_scope(all_func, verbosity):
         if verbosity:
             print("Replace global scope done.")
         return True
     return False
+
+
+def decompile_dump(
+    dump_text: str,
+    scope: bool = True,
+    normalize: bool = False,
+    verbosity: int = 0,
+) -> str:
+    """Decompile disassembled V8 bytecode dump text into JavaScript pseudocode."""
+    from Parser.parse_v8cache import parse_disassembled_text
+
+    all_func = parse_disassembled_text(dump_text)
+    if normalize:
+        all_func = normalize_function_names(all_func, verbosity=verbosity)
+    decompile(all_func)
+    if scope:
+        propagate_global_scope(all_func, verbosity)
+
+    chunks = []
+    for fn in list(all_func)[::-1]:
+        if all_func[fn].visible:
+            chunks.append(all_func[fn].export(export_decompiled=True))
+    return "\n".join(chunks)
 
 ###
 
